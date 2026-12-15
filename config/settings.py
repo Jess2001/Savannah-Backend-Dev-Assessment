@@ -187,7 +187,12 @@ SPECTACULAR_SETTINGS = {
 }
 # read from the environment because Redis will be at a different address on your Mac, in Docker and on a server.
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6379/0")
-
+CELERY_BEAT_SCHEDULE = {
+    "queue-due-reminders": {
+        "task": "appointments.tasks.queue_due_reminders",
+        "schedule": 900,  # seconds: every 15 minutes
+    },
+}
 EMAIL_BACKEND = env(
     "EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend"
 )
