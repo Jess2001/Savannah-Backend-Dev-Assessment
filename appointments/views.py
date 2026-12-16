@@ -24,6 +24,8 @@ from .serializers import (
     ErrorResponseSerializer,
     RescheduleSerializer,
 )
+from django.db import transaction
+from .tasks import send_booking_confirmation
 
 ERROR_DESCRIPTIONS = {
     400: "Invalid request or a booking rule was broken (off-grid time, outside hours, past, under 1 hour notice, beyond 60 days...).",
@@ -87,6 +89,10 @@ class BookAppointmentView(APIView):
             patient=request.user.patient_profile,
             doctor=serializer.validated_data["doctor"],
             start_time=serializer.validated_data["start_time"],
+        )
+        transaction.on_commit(
+            lambda: send_booking_confirmation.delay(appointment.id),
+            robust=True,
         )
         return Response(
             AppointmentSerializer(appointment).data, status=status.HTTP_201_CREATED

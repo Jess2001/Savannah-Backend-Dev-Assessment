@@ -31,6 +31,7 @@ class Appointment(models.Model):
         default=AppointmentStatus.CONFIRMED,
     )
     cancellation_reason = models.TextField(blank=True, default="")
+    reminder_sent_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
