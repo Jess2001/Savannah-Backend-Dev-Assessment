@@ -187,6 +187,7 @@ SPECTACULAR_SETTINGS = {
 }
 # read from the environment because Redis will be at a different address on your Mac, in Docker and on a server.
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6379/0")
+CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)
 CELERY_BEAT_SCHEDULE = {
     "queue-due-reminders": {
         "task": "appointments.tasks.queue_due_reminders",
