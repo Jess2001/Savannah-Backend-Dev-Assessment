@@ -320,46 +320,66 @@ python manage.py createsuperuser    # your own admin login
 python manage.py runserver
 pytest
 ```
-With the server running, interactive docs are at http://127.0.0.1:8000/docs.
----
 
-## 7. Deployment and CI/CD
+The environment file must never be committed. `.env.example` documents required variable names without containing real credentials.
 
-- **Hosting:** Render (web service, free tier) with Neon (serverless PostgreSQL, free plan). Render's own free database expires after a fixed period, which is why the database is on Neon instead.
-- **Public URL:** https://savannah-clinic-api.onrender.com
-- **Branch that triggers deployment:** `main`.
 
-**Pipeline** (`.github/workflows/ci.yml`):
+### Background jobs (Celery and Redis)
 
-1. **On every pull request to `main`:** start a PostgreSQL 16 service container, install dependencies, run `makemigrations --check` (fails if a model change has no migration), then run the full test suite.
-2. **On every push to `main`** (that is, a merged PR): run the same `test` job, and **only if it passes** run `deploy`, which calls a Render deploy hook (the URL is a GitHub Actions secret). Render's own auto-deploy is switched off, so this pipeline is the only way code ships.
-3. Render then runs `build.sh`: install dependencies, `collectstatic`, `migrate`, `seed_demo`, and create the admin account from environment variables.
+Slow or scheduled work runs outside the request, in a Celery worker, with Redis as the broker.
 
-`main` is protected: changes must come through a pull request and the `test` check must pass before merging.
+| Job | What it does | Status |
+|---|---|---|
+| `send_booking_confirmation` | Emails the patient after a booking is committed | Verified (automated tests, manual run) |
+| `queue_due_reminders` | Every 15 minutes, finds confirmed appointments starting within 24 hours that have not been reminded, and queues one reminder each | Verified (automated tests, manual run) |
+| `send_reminder` | Emails one reminder, then records `reminder_sent_at` so it is never sent twice | Verified (automated tests, manual run) |
 
-Start command: `gunicorn config.wsgi:application`. Static files (the Django admin's CSS) are served by WhiteNoise. `/health` is the host's health check; it deliberately never queries the database, so health checks cannot keep the scale-to-zero database awake.
+Design decisions:
 
-*Trade-off:* the deploy hook only *starts* a Render build; the pipeline does not wait for it to finish. Polling Render's API for the deploy result would close that gap.
+- **Tasks receive an appointment ID, not an object.** The worker reloads the appointment, so it always sees the current state (for example, a cancellation).
+- **Queued with `transaction.on_commit(..., robust=True)`.** The worker never looks for a booking that is not saved yet, and a broker outage cannot make a successful booking look like a failure.
+- **Temporary failures are retried** (network and SMTP errors) with exponential backoff, jitter and a limit of five retries. Bugs are not retried.
+- **Reminders are idempotent.** `reminder_sent_at` is checked before sending and set only after the email goes out.
+- **Reminder rules:** none for appointments booked less than 24 hours ahead, for cancelled appointments, or for patients without an email address.
+- **Measured effect:** with a simulated 2-second email server, `POST /appointments` took about 2,014 ms when the email was sent inside the request and about 7 ms when sent by the worker (median of 3 runs of 14 requests, local sandbox; not measured on the deployed service).
 
----
+Run it locally (four terminals):
 
-## 8. Assumptions where the brief was ambiguous
+```bash
+redis-cli ping                                       # expect PONG
+celery -A config worker -l info --concurrency=2      # the worker
+celery -A config beat -l info                        # the scheduler (run only one)
+python manage.py runserver
+```
 
-| Question | Decision |
-|---|---|
-| Who may book? | Authenticated patients, for themselves only. Staff cannot book on a patient's behalf (it would need a "which patient" field). |
-| How do doctors have "set working hours"? | A weekly schedule: one interval per weekday, day off = no row. Split shifts deferred. |
-| Which timezone? | `Africa/Nairobi` for rules, UTC for storage. |
-| Booking horizon? | 1 hour minimum notice (the brief's bonus) and 60 days maximum (our own policy, configurable in one constants file). |
-| Can a patient hold two appointments at once? | No, not even with different doctors. |
-| What does a cancelled slot do? | Becomes bookable again; the row remains as history. |
-| What can be cancelled or rescheduled? | Only `CONFIRMED` appointments. |
-| Does availability need a login? | Yes, for consistency (any role). |
-| Time without a timezone? | Rejected, not guessed. |
+By default, emails are printed in the worker terminal (console backend). To send real email through Resend's SMTP server, set the `EMAIL_*` variables listed in `.env.example`. Without a verified domain, Resend only delivers to the account owner's own address, so use fictional patient data and your own address for testing.
 
----
+The automated tests do not need Redis or a worker: tasks are called directly and the booking tests replace `.delay` with a fake.
 
-## 9. Design trade-offs and future improvements
+## 10. Deployment and CI/CD
+
+**Deployment provider:** To be finalized after verifying current hosting limits, database connectivity, and deployment requirements.
+
+The intended pipeline will:
+
+1. Run automated tests on pull requests.
+2. Block merging when required checks fail.
+3. Deploy automatically when changes are merged into the designated deployment branch.
+4. Run against PostgreSQL rather than substituting SQLite.
+
+Before submission, this section will be updated with the actual public API URL, deployment provider, branch and trigger configuration, and verified pipeline status.
+
+
+### Background jobs in production
+
+The free Render plan has no background worker or scheduler, so the deployed demo runs with `CELERY_TASK_ALWAYS_EAGER=True`. Tasks then run inside the request, without Redis, and the confirmation email is printed to the service logs.
+
+- **Booking confirmations:** handled inline on the deployed demo.
+- **24-hour reminders:** not running on the deployed demo, because there is no beat process. They run locally and are covered by tests.
+- **Production plan:** a paid worker and scheduler (or a managed Redis plus worker) would run the same task code unchanged. A cheaper alternative is a management command run by an external scheduler, since reminder state lives in the database.
+
+
+## 11. Design trade-offs and future improvements
 
 Deliberately left out, with the upgrade path:
 
