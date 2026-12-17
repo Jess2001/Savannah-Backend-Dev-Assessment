@@ -323,6 +323,39 @@ pytest
 
 The environment file must never be committed. `.env.example` documents required variable names without containing real credentials.
 
+
+### Background jobs (Celery and Redis)
+
+Slow or scheduled work runs outside the request, in a Celery worker, with Redis as the broker.
+
+| Job | What it does | Status |
+|---|---|---|
+| `send_booking_confirmation` | Emails the patient after a booking is committed | Verified (automated tests, manual run) |
+| `queue_due_reminders` | Every 15 minutes, finds confirmed appointments starting within 24 hours that have not been reminded, and queues one reminder each | Verified (automated tests, manual run) |
+| `send_reminder` | Emails one reminder, then records `reminder_sent_at` so it is never sent twice | Verified (automated tests, manual run) |
+
+Design decisions:
+
+- **Tasks receive an appointment ID, not an object.** The worker reloads the appointment, so it always sees the current state (for example, a cancellation).
+- **Queued with `transaction.on_commit(..., robust=True)`.** The worker never looks for a booking that is not saved yet, and a broker outage cannot make a successful booking look like a failure.
+- **Temporary failures are retried** (network and SMTP errors) with exponential backoff, jitter and a limit of five retries. Bugs are not retried.
+- **Reminders are idempotent.** `reminder_sent_at` is checked before sending and set only after the email goes out.
+- **Reminder rules:** none for appointments booked less than 24 hours ahead, for cancelled appointments, or for patients without an email address.
+- **Measured effect:** with a simulated 2-second email server, `POST /appointments` took about 2,014 ms when the email was sent inside the request and about 7 ms when sent by the worker (median of 3 runs of 14 requests, local sandbox; not measured on the deployed service).
+
+Run it locally (four terminals):
+
+```bash
+redis-cli ping                                       # expect PONG
+celery -A config worker -l info --concurrency=2      # the worker
+celery -A config beat -l info                        # the scheduler (run only one)
+python manage.py runserver
+```
+
+By default, emails are printed in the worker terminal (console backend). To send real email through Resend's SMTP server, set the `EMAIL_*` variables listed in `.env.example`. Without a verified domain, Resend only delivers to the account owner's own address, so use fictional patient data and your own address for testing.
+
+The automated tests do not need Redis or a worker: tasks are called directly and the booking tests replace `.delay` with a fake.
+
 ## 10. Deployment and CI/CD
 
 **Deployment provider:** To be finalized after verifying current hosting limits, database connectivity, and deployment requirements.
@@ -335,6 +368,16 @@ The intended pipeline will:
 4. Run against PostgreSQL rather than substituting SQLite.
 
 Before submission, this section will be updated with the actual public API URL, deployment provider, branch and trigger configuration, and verified pipeline status.
+
+
+### Background jobs in production
+
+The free Render plan has no background worker or scheduler, so the deployed demo runs with `CELERY_TASK_ALWAYS_EAGER=True`. Tasks then run inside the request, without Redis, and the confirmation email is printed to the service logs.
+
+- **Booking confirmations:** handled inline on the deployed demo.
+- **24-hour reminders:** not running on the deployed demo, because there is no beat process. They run locally and are covered by tests.
+- **Production plan:** a paid worker and scheduler (or a managed Redis plus worker) would run the same task code unchanged. A cheaper alternative is a management command run by an external scheduler, since reminder state lives in the database.
+
 
 ## 11. Design trade-offs and future improvements
 
