@@ -36,10 +36,12 @@ INSTALLED_APPS = [
     'accounts',
     'doctors',
     'appointments',
+    'corsheaders',
     'patients',
 ]
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -204,3 +206,5 @@ EMAIL_BACKEND = env(
 )
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="clinic@example.com")
 EMAIL_TIMEOUT = 10
+# Browser apps on these origins may call the API (comma-separated in the env).
+CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])

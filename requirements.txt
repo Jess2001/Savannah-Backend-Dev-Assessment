@@ -5,6 +5,7 @@ Django==5.2.18
 django-environ==0.14.0
 djangorestframework==3.18.3
 djangorestframework_simplejwt==5.5.1
+django-cors-headers==4.9.0
 drf-spectacular==0.30.0
 gunicorn==26.2.0
 inflection==0.5.1
