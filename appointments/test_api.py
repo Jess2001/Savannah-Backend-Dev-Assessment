@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta, timezone as dt_timezone
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -7,6 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from appointments.models import Appointment
+from appointments.tasks import send_booking_confirmation
 from doctors.models import DoctorWorkingHour, Weekday
 
 User = get_user_model()
@@ -80,6 +82,28 @@ def test_patient_can_book(doctor, hours, patient):
     assert body["status"] == "CONFIRMED"
     assert body["start_time"] == iso(at(9))
     assert body["local_start_time"].endswith("+03:00")
+
+
+def test_booking_queues_confirmation_after_commit(
+    doctor, hours, patient, django_capture_on_commit_callbacks
+):
+    with patch.object(send_booking_confirmation, "delay") as delay:
+        with django_capture_on_commit_callbacks(execute=True):
+            response = book(patient.user, doctor, at(9))
+
+    assert response.status_code == 201
+    delay.assert_called_once_with(response.json()["id"])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_booking_succeeds_even_if_queue_is_down(doctor, hours, patient):
+    with patch.object(
+        send_booking_confirmation, "delay", side_effect=ConnectionError("redis down")
+    ):
+        response = book(patient.user, doctor, at(9))
+
+    assert response.status_code == 201
+    assert Appointment.objects.count() == 1
 
 
 def test_staff_cannot_book(doctor, hours, staff_user):
